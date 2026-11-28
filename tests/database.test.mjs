@@ -52,7 +52,7 @@ test('权威75表与登记的执行扩展字段数量一致', async () => {
   assert.equal(tables.rows[0].n, 75);
   assert.equal(columns.rows[0].n, 981);
   assert.deepEqual(extensionColumns.rows.map((row) => row.column_name), ['destroyed_at', 'retention_until']);
-  assert.equal(indexes.rows[0].n, 252);
+  assert.equal(indexes.rows[0].n, 253);
   assert.equal(policies.rows[0].n, 68);
 });
 

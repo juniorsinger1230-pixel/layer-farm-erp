@@ -24,6 +24,16 @@ function date(value: unknown): string {
   return value;
 }
 
+export type Pagination = { page: number; pageSize: number };
+
+export function pagination(query: { page?: string; pageSize?: string }): Pagination {
+  const page = Number(query.page ?? 1);
+  const pageSize = Number(query.pageSize ?? 20);
+  if (!Number.isSafeInteger(page) || page < 1 || page > 10_000) throw validationError();
+  if (!Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > 200) throw validationError();
+  return { page, pageSize };
+}
+
 export class InventoryService {
   private readonly domain: DomainService;
 
@@ -292,23 +302,37 @@ export class InventoryService {
     });
   }
 
-  async positions(materialIdValue?: string): Promise<unknown> {
+  async positions(materialIdValue: string | undefined, pageInput: Pagination): Promise<unknown> {
     const materialId = materialIdValue === undefined ? undefined : id(materialIdValue);
     return withTransaction(this.pool, this.context, async (client) => {
       const values: unknown[] = [this.context.companyId];
       const condition = materialId === undefined ? '' : ' AND l.material_id=$2';
       if (materialId !== undefined) values.push(materialId);
+      const whereSql = ` WHERE l.company_code=$1${condition}`;
+      const count = await client.query<{ count: string }>(
+        `SELECT count(*)::text AS count FROM app.inventory_ledger l${whereSql}`,
+        values,
+      );
+      const companyPlaceholder = values.length + 1;
+      const limitPlaceholder = values.length + 2;
+      const offsetPlaceholder = values.length + 3;
       const result = await client.query<{ on_hand: string; reserved: string }>(
         `SELECT l.id,l.material_id,l.batch_no,l.warehouse_id,l.location_id,l.quantity AS on_hand,
           COALESCE((SELECT sum(r.quantity) FROM app_ops.inventory_reservation r WHERE r.inventory_id=l.id AND r.status='reserved'),0)::text AS reserved,
           v.unit_cost,b.expiry_date,b.batch_status
          FROM app.inventory_ledger l
          LEFT JOIN app_ops.inventory_valuation v ON v.company_id=l.company_code AND v.material_id=l.material_id AND v.batch_no=l.batch_no AND v.warehouse_id=l.warehouse_id AND v.location_id=l.location_id
-         LEFT JOIN app.batch_expiry b ON b.material_id=l.material_id AND b.batch_no=l.batch_no AND b.company_code=$${values.length + 1}
-         WHERE l.company_code=$1${condition} ORDER BY l.material_id,b.expiry_date ASC NULLS LAST,l.id`,
-        [...values, this.context.companyCode],
+         LEFT JOIN app.batch_expiry b ON b.material_id=l.material_id AND b.batch_no=l.batch_no AND b.company_code=$${companyPlaceholder}
+         ${whereSql} ORDER BY l.material_id,b.expiry_date ASC NULLS LAST,l.id
+         LIMIT $${limitPlaceholder} OFFSET $${offsetPlaceholder}`,
+        [...values, this.context.companyCode, pageInput.pageSize, (pageInput.page - 1) * pageInput.pageSize],
       );
-      return { items: result.rows.map((row) => ({ ...row, available: Number(row.on_hand) - Number(row.reserved) })), total: result.rowCount };
+      return {
+        items: result.rows.map((row) => ({ ...row, available: Number(row.on_hand) - Number(row.reserved) })),
+        total: Number(count.rows[0]?.count ?? 0),
+        page: pageInput.page,
+        pageSize: pageInput.pageSize,
+      };
     });
   }
 

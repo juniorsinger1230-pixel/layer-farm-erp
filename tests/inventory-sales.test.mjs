@@ -87,6 +87,30 @@ test('双计量收货、FEFO预占、移动加权和销售出库全链路一致'
   await f.db.close();
 });
 
+test('库存位置按page和pageSize分页且total保持完整', async () => {
+  const f = await fixture();
+  const first = await f.purchaseReceipt('PAGE-1', 100, 10);
+  const second = await f.purchaseReceipt('PAGE-2', 100, 20);
+  await f.receive(first.receipt, 'BATCH-A', '2026-12-01', 10);
+  await f.receive(second.receipt, 'BATCH-B', '2027-01-01', 20);
+  const firstPageResponse = await f.call('GET', '/api/v1/inv/stock-positions?page=1&pageSize=1');
+  const firstPage = (await firstPageResponse.json()).data;
+  assert.equal(firstPageResponse.status, 200);
+  assert.equal(firstPage.total, 2);
+  assert.equal(firstPage.page, 1);
+  assert.equal(firstPage.pageSize, 1);
+  assert.equal(firstPage.items.length, 1);
+  const secondPageResponse = await f.call('GET', '/api/v1/inv/stock-positions?page=2&pageSize=1');
+  const secondPage = (await secondPageResponse.json()).data;
+  assert.equal(secondPageResponse.status, 200);
+  assert.equal(secondPage.total, 2);
+  assert.equal(secondPage.items.length, 1);
+  assert.notEqual(secondPage.items[0].batch_no, firstPage.items[0].batch_no);
+  const invalidPage = await f.call('GET', '/api/v1/inv/stock-positions?page=0&pageSize=1');
+  assert.equal(invalidPage.status, 400);
+  await f.db.close();
+});
+
 test('信用额度不足会回滚全部FEFO预占', async () => {
   const f = await fixture();
   const purchase = await f.purchaseReceipt('001', 100, 10);

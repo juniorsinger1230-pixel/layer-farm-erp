@@ -13,7 +13,7 @@ import { type AuthenticatedPrincipal } from '../../../packages/security/src/auth
 import { projectFields, ROLE_PERMISSIONS, assertCompanyScope } from '../../../packages/security/src/rbac.js';
 import { DomainService } from '../../../packages/domain/src/service.js';
 import { ProductionService } from '../../../packages/domain/src/production.js';
-import { InventoryService } from '../../../packages/domain/src/inventory.js';
+import { InventoryService, pagination } from '../../../packages/domain/src/inventory.js';
 import { ProcurementService } from '../../../packages/domain/src/procurement.js';
 import { SalesService } from '../../../packages/domain/src/sales.js';
 import { FinanceService } from '../../../packages/domain/src/finance.js';
@@ -651,8 +651,9 @@ export function createApp(options: AppOptions) {
 
   app.get('/api/v1/inv/stock-positions', async (c) => {
     options.auth!.authorize(c.get('auth'), 'inventory:read');
+    const query = c.req.query();
     const { inventory, roles } = domainFor(c, 'inventory_ledger');
-    return c.json({ data: projectFields(await inventory.positions(c.req.query('materialId')), roles) });
+    return c.json({ data: projectFields(await inventory.positions(query.materialId, pagination(query)), roles) });
   });
 
   app.post('/api/v1/inv/stock-counts/:id/lines', async (c) => {
