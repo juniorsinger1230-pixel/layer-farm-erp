@@ -4,17 +4,20 @@ import { PAGE_MAP } from './data/registry';
 import { useSession } from './auth/SessionContext';
 import { canReadPage } from './auth/permissions';
 import DesktopShell from './layouts/DesktopShell';
-import MobileShell from './layouts/MobileShell';
+import MobileShell, { MobileNoticesPanel } from './layouts/MobileShell';
 import LoginPage from './pages/LoginPage';
 import RoleWorkbench from './pages/RoleWorkbench';
 import JourneyCenter from './pages/JourneyCenter';
 import AccessDeniedPage from './pages/AccessDeniedPage';
+import MePage from './pages/MePage';
 import BusinessPage from './components/BusinessPage';
 import MobileBusinessPage from './components/MobileBusinessPage';
 import DashboardPage from './components/DashboardPage';
+import { useLanguage } from './i18n/LanguageContext';
 
 function FullScreenLoading() {
-  return <div className="route-loading"><Spin size="large" tip="正在恢复登录状态..." /></div>;
+  const { t } = useLanguage();
+  return <div className="route-loading"><Spin size="large" tip={t('common.loading')} /></div>;
 }
 
 function RequireAuth({ children }: { children: React.ReactNode }) {
@@ -30,6 +33,8 @@ function BusinessRoute({ mobile = false }: { mobile?: boolean }) {
   if (!pageId || !PAGE_MAP[pageId]) return <Navigate to={mobile ? '/h5/workbench' : '/app/workbench'} replace />;
   if (!profile || !canReadPage(profile, pageId)) return <AccessDeniedPage pageId={pageId} />;
   const page = PAGE_MAP[pageId];
+  const reportPage = ['rpt-001', 'rpt-002', 'rpt-003', 'rpt-004'].includes(page.pageId);
+  if (reportPage) return <DashboardPage page={page} />;
   if (mobile) return <MobileBusinessPage page={page} />;
   if (page.pattern === 'dashboard') return <DashboardPage page={page} />;
   return <BusinessPage page={page} />;
@@ -44,11 +49,15 @@ export default function App() {
         <Route element={<RequireAuth><DesktopShell /></RequireAuth>}>
           <Route path="/app/workbench" element={<RoleWorkbench />} />
           <Route path="/app/journeys" element={<JourneyCenter />} />
+          <Route path="/app/notices" element={<MePage />} />
+          <Route path="/app/me" element={<MePage />} />
           <Route path="/app/:pageId" element={<BusinessRoute />} />
         </Route>
         <Route element={<RequireAuth><MobileShell /></RequireAuth>}>
           <Route path="/h5/workbench" element={<RoleWorkbench />} />
           <Route path="/h5/journeys" element={<JourneyCenter />} />
+          <Route path="/h5/notices" element={<MobileNoticesPanel />} />
+          <Route path="/h5/me" element={<MePage />} />
           <Route path="/h5/:pageId" element={<BusinessRoute mobile />} />
         </Route>
         <Route path="*" element={<Navigate to="/app/workbench" replace />} />

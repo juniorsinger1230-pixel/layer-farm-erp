@@ -1,135 +1,224 @@
+import {
+  BellOutlined,
+  GlobalOutlined,
+  LogoutOutlined,
+  MenuFoldOutlined,
+  MenuUnfoldOutlined,
+  SearchOutlined,
+  UserOutlined,
+} from '@ant-design/icons';
+import {
+  Avatar,
+  Badge,
+  Breadcrumb,
+  Button,
+  Dropdown,
+  Empty,
+  Input,
+  Layout,
+  Menu,
+  Popover,
+  Segmented,
+  Space,
+  Tag,
+  Typography,
+} from 'antd';
+import type { MenuProps } from 'antd';
 import { useMemo, useState } from 'react';
-import { Avatar, Badge, Button, Drawer, Dropdown, Input, Layout, Menu, Space, Tag, Typography } from 'antd';
-import { BellOutlined, LogoutOutlined, MenuFoldOutlined, MenuUnfoldOutlined, SearchOutlined, UserOutlined } from '@ant-design/icons';
-import { Outlet, useLocation, useNavigate } from 'react-router-dom';
-import { DOMAIN_GROUPS, PAGE_MAP } from '../data/registry';
-import { useSession } from '../auth/SessionContext';
+import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { canReadPage } from '../auth/permissions';
-import { logoutLocal } from '../api';
+import { useSession } from '../auth/SessionContext';
+import { useOperationalItems } from '../data/operationalItems';
+import { DOMAIN_GROUPS, PAGES } from '../data/registry';
+import OnlineStatusBanner from '../components/OnlineStatusBanner';
+import { useLanguage } from '../i18n/LanguageContext';
+import type { LanguageCode } from '../i18n/messages';
 
-const { Header, Sider, Content, Footer } = Layout;
+const { Header, Sider, Content } = Layout;
 
-const businessNotices = [
-  { id: 'notice-1', title: '采购订单待验收', description: '今日有 2 笔采购订单等待仓库验收。', level: '处理中' },
-  { id: 'notice-2', title: '库存批次临期提醒', description: '部分饲料批次临近有效期，请优先安排领用。', level: '提醒' },
-  { id: 'notice-3', title: '销售订单待签收', description: '昨日配送订单尚有客户签收未完成。', level: '跟进' },
-];
-
-function pageTitle(pathname: string): string {
-  const pageId = pathname.split('/').filter(Boolean).at(-1);
-  if (pageId === 'workbench') return '工作台';
-  if (pageId === 'journeys') return '业务流程';
-  return pageId ? PAGE_MAP[pageId]?.title ?? '业务页面' : '业务页面';
-}
+type MenuItem = Required<MenuProps>['items'][number];
 
 export default function DesktopShell(): React.ReactNode {
+  const { profile, logout } = useSession();
+  const { language, setLanguage, t, pageTitle } = useLanguage();
   const navigate = useNavigate();
   const location = useLocation();
-  const { profile } = useSession();
   const [collapsed, setCollapsed] = useState(false);
-  const [noticeOpen, setNoticeOpen] = useState(false);
-  const [keyword, setKeyword] = useState('');
-
-  const menuItems = useMemo(() => {
-    const groups = DOMAIN_GROUPS.map((group) => ({
-      key: group.domain,
-      label: group.domainName,
-      children: group.pages
-        .filter((page) => profile !== null && canReadPage(profile, page.pageId))
-        .filter((page) => page.title.includes(keyword.trim()))
-        .map((page) => ({ key: page.route, label: page.title })),
-    }));
-    return [
-      { key: '/app/workbench', label: '工作台' },
-      { key: '/app/journeys', label: '业务流程' },
-      ...groups.filter((group) => group.children.length > 0),
-    ];
-  }, [keyword, profile]);
-
-  const selectedKey = location.pathname.startsWith('/app/workbench')
-    ? '/app/workbench'
-    : location.pathname.startsWith('/app/journeys')
-      ? '/app/journeys'
-      : location.pathname;
-
-  const logout = (): void => {
-    logoutLocal();
-    void navigate('/login');
-  };
-
+  const [search, setSearch] = useState('');
+  const [openKeys, setOpenKeys] = useState<string[]>(DOMAIN_GROUPS.map((group) => group.domain));
+  const operationalItems = useOperationalItems(profile, false);
   if (!profile) return null;
 
+  const selectedPageId = location.pathname.split('/').filter(Boolean)[1] ?? 'workbench';
+  const selectedPage = PAGES.find((page) => page.pageId === selectedPageId);
+  const keyword = search.trim().toLowerCase();
+
+  const menuItems = useMemo<MenuItem[]>(() => DOMAIN_GROUPS.map((group) => {
+    const children = PAGES
+      .filter((page) => page.domain === group.domain)
+      .filter((page) => canReadPage(profile, page.pageId))
+      .filter((page) => {
+        if (!keyword) return true;
+        const title = pageTitle(page.pageId, page.title).toLowerCase();
+        const description = page.description.toLowerCase();
+        return title.includes(keyword) || description.includes(keyword) || group.domain.toLowerCase().includes(keyword);
+      })
+      .map<MenuItem>((page) => ({
+        key: page.pageId,
+        label: <Link to={`/app/${page.pageId}`}>{pageTitle(page.pageId, page.title)}</Link>,
+      }));
+
+    if (!children.length) return null;
+    return {
+      key: group.domain,
+      label: t(`domain.${group.domain}`),
+      children,
+    };
+  }).filter(Boolean), [keyword, pageTitle, profile, t]);
+
+  const handleLogout = (): void => {
+    void (async () => {
+      await logout();
+      await navigate('/login');
+    })();
+  };
+
+  const notificationContent = (
+    <div className="notification-panel">
+      {operationalItems.length ? operationalItems.slice(0, 8).map((item) => (
+        <button
+          type="button"
+          className="notification-item"
+          key={item.id}
+          onClick={() => { void navigate(item.route); }}
+        >
+          <Space direction="vertical" size={2}>
+            <Space size={6}>
+              <Tag color={item.priority === 'P0' ? 'red' : item.priority === 'P1' ? 'orange' : 'blue'}>
+                {item.priority}
+              </Tag>
+              <Typography.Text strong>{item.title}</Typography.Text>
+            </Space>
+            <Typography.Text type="secondary" ellipsis>{item.description}</Typography.Text>
+          </Space>
+        </button>
+      )) : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('feedback.empty')} />}
+    </div>
+  );
+
+  const userMenu: MenuProps = {
+    items: [
+      {
+        key: 'roles',
+        label: (
+          <Space direction="vertical" size={0}>
+            {profile.roles.map((role) => (
+              <Typography.Text key={role}>{t(`roles.${role}`)}</Typography.Text>
+            ))}
+          </Space>
+        ),
+      },
+      { type: 'divider' },
+      {
+        key: 'logout',
+        icon: <LogoutOutlined />,
+        label: t('common.logout'),
+        onClick: handleLogout,
+      },
+    ],
+  };
+
   return (
-    <Layout className="app-shell" style={{ minHeight: '100vh' }}>
-      <Sider theme="light" collapsible collapsed={collapsed} trigger={null} width={248} className="app-sider">
-        <div className="app-brand">
-          <div className="brand-mark">禽</div>
-          {!collapsed ? <span>蛋鸡养殖 ERP</span> : null}
+    <Layout className="app-shell">
+      <a className="skip-link" href="#main-content">{t('navigation.skipToContent')}</a>
+      <Sider
+        width={240}
+        collapsedWidth={64}
+        collapsible
+        collapsed={collapsed}
+        trigger={null}
+        className="app-sider"
+      >
+        <div className="brand-block">
+          <div className="brand-mark" aria-hidden="true">G</div>
+          {!collapsed ? <Typography.Text strong ellipsis>{t('common.platformName')}</Typography.Text> : null}
         </div>
+
+        <div className="menu-search">
+          <Input
+            allowClear
+            prefix={<SearchOutlined />}
+            placeholder={t('navigation.searchPlaceholder')}
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+            aria-label={t('navigation.searchPlaceholder')}
+          />
+        </div>
+
         <Menu
+          theme="light"
           mode="inline"
-          selectedKeys={[selectedKey]}
-          defaultOpenKeys={DOMAIN_GROUPS.map((group) => group.domain)}
+          selectedKeys={[selectedPageId]}
+          openKeys={collapsed ? [] : openKeys}
+          onOpenChange={setOpenKeys}
           items={menuItems}
-          onClick={({ key }) => { if (key.startsWith('/')) void navigate(key); }}
         />
       </Sider>
 
       <Layout>
         <Header className="app-header">
-          <Space>
-            <Button type="text" icon={collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />} onClick={() => setCollapsed(!collapsed)} />
-            <Typography.Title level={4} style={{ margin: 0 }}>{pageTitle(location.pathname)}</Typography.Title>
-          </Space>
-          <Space size={16}>
-            <Input
-              prefix={<SearchOutlined />}
-              placeholder="搜索业务菜单"
-              value={keyword}
-              onChange={(event) => setKeyword(event.target.value)}
-              style={{ width: 220 }}
-              allowClear
-            />
-            <Badge count={businessNotices.length} size="small">
-              <Button type="text" icon={<BellOutlined />} onClick={() => setNoticeOpen(true)} />
-            </Badge>
-            <Dropdown
-              menu={{
-                items: [
-                  { key: 'profile', label: '账户信息', icon: <UserOutlined /> },
-                  { key: 'logout', label: '退出登录', icon: <LogoutOutlined /> },
-                ],
-                onClick: ({ key }) => { if (key === 'logout') logout(); },
-              }}
-            >
-              <Space className="user-menu">
-                <Avatar icon={<UserOutlined />} />
-                <span>{profile.employeeNo}</span>
-              </Space>
-            </Dropdown>
-          </Space>
+          <Button
+            type="text"
+            aria-label={collapsed ? t('navigation.expand') : t('navigation.collapse')}
+            icon={collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
+            onClick={() => setCollapsed((value) => !value)}
+          />
+
+          <Breadcrumb
+            items={[
+              { title: t('navigation.home') },
+              { title: selectedPage ? pageTitle(selectedPage.pageId, selectedPage.title) : t('navigation.workbench') },
+            ]}
+          />
+
+          <div className="header-actions">
+            <Space>
+              <Segmented<LanguageCode>
+                size="small"
+                value={language}
+                onChange={setLanguage}
+                options={[
+                  { label: '简', value: 'zh-CN' },
+                  { label: '繁', value: 'zh-TW' },
+                  { label: 'EN', value: 'en-US' },
+                ]}
+              />
+              <Popover
+                placement="bottomRight"
+                trigger="click"
+                title={t('navigation.notices')}
+                content={notificationContent}
+              >
+                <Badge count={operationalItems.length} size="small">
+                  <Button type="text" icon={<BellOutlined />} aria-label={t('navigation.notices')} />
+                </Badge>
+              </Popover>
+              <Dropdown menu={userMenu} placement="bottomRight">
+                <Button type="text" className="user-button">
+                  <Avatar size="small" icon={<UserOutlined />} />
+                  <span>{profile.employeeNo}</span>
+                  <GlobalOutlined />
+                </Button>
+              </Dropdown>
+            </Space>
+          </div>
         </Header>
 
-        <Content className="app-content">
+        <Content id="main-content" className="app-content" tabIndex={-1}>
+          <OnlineStatusBanner />
           <Outlet />
         </Content>
-
-        <Footer className="app-footer">蛋鸡养殖企业管理系统 · 内部业务使用</Footer>
       </Layout>
-
-      <Drawer title="业务通知" open={noticeOpen} onClose={() => setNoticeOpen(false)} width={420}>
-        <Space direction="vertical" style={{ width: '100%' }}>
-          {businessNotices.map((notice) => (
-            <div key={notice.id} className="notice-item">
-              <Space style={{ width: '100%', justifyContent: 'space-between' }}>
-                <strong>{notice.title}</strong>
-                <Tag color="blue">{notice.level}</Tag>
-              </Space>
-              <p>{notice.description}</p>
-            </div>
-          ))}
-        </Space>
-      </Drawer>
     </Layout>
   );
 }

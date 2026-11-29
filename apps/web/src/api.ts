@@ -1,6 +1,18 @@
 export type Json = Record<string, unknown>;
 type Session = { accessToken: string; refreshToken: string };
-type Envelope = { data?: unknown; error?: { message?: unknown } };
+type Envelope = { data?: unknown; error?: { code?: unknown; message?: unknown; details?: unknown } };
+
+export class ApiRequestError extends Error {
+  readonly code: string;
+  readonly details: unknown;
+
+  constructor(code: string, message: string, details: unknown = undefined) {
+    super(message);
+    this.name = 'ApiRequestError';
+    this.code = code;
+    this.details = details;
+  }
+}
 const sessionKey = 'layer-erp-session';
 function isSession(value: unknown): value is Session { return typeof value === 'object' && value !== null && typeof (value as Session).accessToken === 'string' && typeof (value as Session).refreshToken === 'string'; }
 export function session(): Session | null { try { const value: unknown = JSON.parse(sessionStorage.getItem(sessionKey) ?? 'null'); return isSession(value) ? value : null; } catch { return null; } }
@@ -27,7 +39,10 @@ export async function api<T>(path: string, options: RequestInit = {}, retry = tr
     logoutLocal(); location.reload(); throw new Error('会话已过期');
   }
   const result = await response.json().catch((): Envelope => ({})) as Envelope;
-  if (!response.ok) throw new Error(message(result, `请求失败 (${response.status})`));
+  if (!response.ok) {
+    const code = typeof result.error?.code === 'string' ? result.error.code : `HTTP_${response.status}`;
+    throw new ApiRequestError(code, message(result, `请求失败 (${response.status})`), result.error?.details);
+  }
   return result.data as T;
 }
 export async function apiBlob(path: string): Promise<Blob> {
@@ -50,7 +65,12 @@ export async function apiPdf(path: string, body: Json): Promise<Blob> {
 
 export async function login(input: { account: string; password: string; companyCode: string; mfaCode?: string }): Promise<void> {
   const response = await fetch('/api/v1/auth/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input) });
-  const result = await response.json() as Envelope;
-  if (!response.ok || !isSession(result.data)) throw new Error(message(result, '登录失败'));
+  const result = await response.json()
+    .then((value: unknown): Envelope => value as Envelope)
+    .catch((): Envelope => ({}));
+  if (!response.ok || !isSession(result.data)) {
+    const code = typeof result.error?.code === 'string' ? result.error.code : 'LOGIN_FAILED';
+    throw new ApiRequestError(code, message(result, '登录失败'), result.error?.details);
+  }
   save(result.data);
 }

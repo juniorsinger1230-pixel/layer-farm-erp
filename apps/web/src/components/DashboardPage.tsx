@@ -1,11 +1,11 @@
 import { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import type { ColumnConfig, PieConfig } from '@ant-design/plots';
-import { Alert, Button, Card, Col, Row, Space, Spin, Statistic, Table, Tag } from 'antd';
+import { Alert, Button, Card, Col, Row, Select, Space, Spin, Statistic, Table, Tag } from 'antd';
 import { ReloadOutlined } from '@ant-design/icons';
 import { api } from '../api';
-import { useSession } from '../auth/SessionContext';
 import type { MappedPageContract } from '../auth/permissions';
 import { CHART_PALETTE } from '../designTokens';
+import { useLanguage } from '../i18n/LanguageContext';
 import pageApiMap from '../generated/page-api-map.json';
 import type { PageDefinition } from '../types';
 
@@ -20,10 +20,8 @@ type DashboardRecord = {
   projected_at: string;
 };
 
-type DashboardResponse = {
-  items: DashboardRecord[];
-  total: number;
-};
+type DashboardResponse = { items: DashboardRecord[]; total: number };
+type FlatMetric = { record: DashboardRecord; path: string; label: string; value: number };
 
 const LazyColumn = lazy(() => import('@ant-design/plots').then(({ Column: ColumnChart }) => ({ default: ColumnChart })));
 const LazyPie = lazy(() => import('@ant-design/plots').then(({ Pie: PieChart }) => ({ default: PieChart })));
@@ -36,108 +34,184 @@ function PieChart(props: PieConfig) {
   return <Suspense fallback={<Spin className="chart-loading" />}><LazyPie {...props} /></Suspense>;
 }
 
-function countMetrics(value: JsonValue): number {
-  if (value === null || typeof value !== 'object') return 1;
-  return Object.values(value).reduce<number>((sum, child) => sum + countMetrics(child), 0);
+function isRecord(value: JsonValue): value is Record<string, JsonValue> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function valueKind(value: JsonValue): string {
-  if (value === null) return '空值';
-  if (Array.isArray(value)) return '数组';
-  if (typeof value === 'object') return '对象';
-  if (typeof value === 'number') return '数值';
-  if (typeof value === 'boolean') return '布尔值';
-  return '文本';
+function humanizeKey(value: string): string {
+  return value.split(/[_.]+/).filter(Boolean).map((part) => part.charAt(0).toUpperCase() + part.slice(1)).join(' ');
+}
+
+function flattenMetrics(record: DashboardRecord): FlatMetric[] {
+  const result: FlatMetric[] = [];
+  const walk = (value: JsonValue, path: string): void => {
+    if (typeof value === 'number' && Number.isFinite(value)) {
+      result.push({ record, path, label: humanizeKey(path), value: value });
+      return;
+    }
+    if (Array.isArray(value)) {
+      value.forEach((child, index) => walk(child, path ? `${path}.${index}` : String(index)));
+      return;
+    }
+    if (isRecord(value)) {
+      Object.entries(value).forEach(([key, child]) => walk(child, path ? `${path}.${key}` : key));
+    }
+  };
+  walk(record.projection_payload, '');
+  return result;
 }
 
 function formatTime(value?: string): string {
   return value ? new Date(value).toLocaleString() : '—';
 }
 
+function csvCell(value: unknown): string {
+  const text = typeof value === 'string' ? value : JSON.stringify(value);
+  return `"${text.replaceAll('"', '""')}"`;
+}
+
 export default function DashboardPage({ page }: { page: PageDefinition }) {
-  const { profile } = useSession();
+  const { t, pageTitle } = useLanguage();
   const [items, setItems] = useState<DashboardRecord[]>([]);
-  const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [selectedModel, setSelectedModel] = useState<string>('');
   const contract = (pageApiMap.mapped as Record<string, MappedPageContract>)[page.pageId];
 
-  const load = async () => {
+  const load = async (): Promise<void> => {
     if (!contract?.path) {
-      setError('当前页面数据暂不可用');
+      setError(t('dashboard.noData'));
       return;
     }
     setLoading(true);
     setError('');
     try {
-      const response = await api<DashboardResponse>(`${contract.path}?page=1&pageSize=100`);
+      const response = await api<DashboardResponse>(`${contract.path}?page=1&pageSize=200`);
       setItems(response.items);
-      setTotal(response.total);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : '驾驶舱数据加载失败');
+      setError(reason instanceof Error ? reason.message : t('feedback.loadFailed'));
     } finally {
       setLoading(false);
     }
   };
 
-  useEffect(() => { void load(); }, [profile]);
+  useEffect(() => { void load(); }, [page.pageId]);
 
-  const latestVersion = useMemo(
-    () => items.reduce((max, item) => Math.max(max, item.source_event_version), 0),
-    [items],
+  const modelOptions = useMemo(() => [...new Set(items.map((item) => item.read_model_key))], [items]);
+  const filteredItems = useMemo(
+    () => selectedModel ? items.filter((item) => item.read_model_key === selectedModel) : items,
+    [items, selectedModel],
   );
-  const metricCount = useMemo(
-    () => items.reduce((sum, item) => sum + countMetrics(item.projection_payload), 0),
-    [items],
-  );
-  const latestProjection = useMemo(
-    () => items.map((item) => item.projected_at).sort().at(-1),
-    [items],
-  );
-  const versionData = useMemo(
-    () => items.map((item) => ({ key: item.read_model_key, version: item.source_event_version })),
-    [items],
-  );
-  const payloadKindData = useMemo(() => {
+  const flatMetrics = useMemo(() => filteredItems.flatMap(flattenMetrics), [filteredItems]);
+
+  const latestMetrics = useMemo(() => {
+    const byPath = new Map<string, FlatMetric>();
+    for (const metric of flatMetrics) {
+      const current = byPath.get(metric.path);
+      if (!current || metric.record.projected_at > current.record.projected_at) byPath.set(metric.path, metric);
+    }
+    return [...byPath.values()].slice(0, 8);
+  }, [flatMetrics]);
+
+  const trendData = useMemo(() => latestMetrics.map((metric) => ({ label: metric.label, value: metric.value })), [latestMetrics]);
+  const distributionData = useMemo(() => {
     const groups = new Map<string, number>();
-    items.forEach((item) => {
-      Object.values(item.projection_payload).forEach((value) => {
-        const kind = valueKind(value);
-        groups.set(kind, (groups.get(kind) ?? 0) + 1);
-      });
-    });
+    filteredItems.forEach((item) => groups.set(item.read_model_key, (groups.get(item.read_model_key) ?? 0) + 1));
     return [...groups].map(([type, count]) => ({ type, count }));
-  }, [items]);
+  }, [filteredItems]);
+
+  const qualityIssues = useMemo(
+    () => filteredItems.filter((item) => !item.projection_payload || !item.source_event_version || !item.projected_at).length,
+    [filteredItems],
+  );
+  const latestProjection = useMemo(() => filteredItems.map((item) => item.projected_at).sort().at(-1), [filteredItems]);
+
+  const exportCsv = (): void => {
+    const rows = [
+      ['read_model_key', 'source_event_version', 'source_updated_at', 'projected_at', 'projection_payload'],
+      ...filteredItems.map((item) => [
+        item.read_model_key, String(item.source_event_version), item.source_updated_at ?? '', item.projected_at, JSON.stringify(item.projection_payload),
+      ]),
+    ];
+    const csv = rows.map((row) => row.map(csvCell).join(',')).join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `${page.pageId}-snapshot.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
+  };
 
   return (
     <div className="business-page dashboard-page" data-page-id={page.pageId}>
       <Card className="page-intro">
         <Space wrap>
-          <Tag color="blue">经营看板</Tag>
-          <Tag>{profile?.companyCode ?? ''}</Tag>
+          <Tag color="blue">{t('dashboard.reportScope')}</Tag>
+          <Tag>{page.pageId}</Tag>
         </Space>
-        <h2>{page.title}</h2>
-        <p>本驾驶舱展示经营指标、事件版本和最新业务数据，帮助管理人员快速掌握运营情况。</p>
-        <Button icon={<ReloadOutlined />} onClick={() => { void load(); }} loading={loading}>刷新驾驶舱</Button>
+        <h2>{pageTitle(page.pageId, page.title)}</h2>
+        <Space wrap>
+          <Button icon={<ReloadOutlined />} onClick={() => void load()} loading={loading}>{t('dashboard.refresh')}</Button>
+          <Button onClick={exportCsv} disabled={!filteredItems.length}>{t('dashboard.exportCsv')}</Button>
+          <Select
+            style={{ minWidth: 220 }}
+            value={selectedModel || undefined}
+            placeholder={t('dashboard.filterModel')}
+            allowClear
+            onChange={(value) => setSelectedModel(value ?? '')}
+            options={[{ label: t('dashboard.allModels'), value: '' }, ...modelOptions.map((value) => ({ label: value, value }))]}
+          />
+        </Space>
       </Card>
 
-      {error && <Alert type="error" showIcon message={error} style={{ marginTop: 16 }} />}
+      {error ? <Alert type="error" showIcon message={error} style={{ marginTop: 16 }} /> : null}
+      <Alert
+        style={{ marginTop: 16 }}
+        type={qualityIssues ? 'warning' : 'success'}
+        showIcon
+        message={qualityIssues ? t('dashboard.dqWarning') : t('dashboard.dqPass')}
+      />
 
       <Row gutter={[16, 16]} className="metric-row" style={{ marginTop: 16 }}>
-        <Col xs={12} xl={6}><Card><Statistic title="投影记录数" value={total} loading={loading} /></Card></Col>
-        <Col xs={12} xl={6}><Card><Statistic title="最新事件版本" value={latestVersion} loading={loading} /></Card></Col>
-        <Col xs={12} xl={6}><Card><Statistic title="指标项总数" value={metricCount} loading={loading} /></Card></Col>
-        <Col xs={12} xl={6}><Card><Statistic title="最近投影时间" value={formatTime(latestProjection)} loading={loading} /></Card></Col>
+        <Col xs={12} xl={6}><Card><Statistic title="快照数量" value={filteredItems.length} loading={loading} /></Card></Col>
+        <Col xs={12} xl={6}><Card><Statistic title={t('dashboard.lastUpdated')} value={formatTime(latestProjection)} /></Card></Col>
+        <Col xs={12} xl={6}><Card><Statistic title="指标数量" value={latestMetrics.length} loading={loading} /></Card></Col>
+        <Col xs={12} xl={6}><Card><Statistic title="数据质量问题" value={qualityIssues} loading={loading} /></Card></Col>
       </Row>
+
+      <Card title={t('dashboard.kpi')} style={{ marginTop: 16 }}>
+        <p>{t('dashboard.drilldown')}</p>
+        <Row gutter={[12, 12]}>
+          {latestMetrics.map((metric) => (
+            <Col xs={24} sm={12} lg={8} xl={6} key={metric.path}>
+              <Card
+                size="small"
+                hoverable
+                role="button"
+                tabIndex={0}
+                aria-label={`${metric.label}: ${metric.value}`}
+                onClick={() => setSelectedModel(metric.record.read_model_key)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' || event.key === ' ') setSelectedModel(metric.record.read_model_key);
+                }}
+              >
+                <Statistic title={metric.label} value={metric.value} precision={2} />
+                <div className="metric-context">{metric.record.read_model_key}</div>
+              </Card>
+            </Col>
+          ))}
+        </Row>
+      </Card>
 
       <Row gutter={[16, 16]} style={{ marginTop: 16 }}>
         <Col xs={24} xl={14}>
-          <Card title="读模型事件版本">
+          <Card title={t('dashboard.trend')} role="img" aria-label={t('dashboard.trend')}>
             <ColumnChart
               height={300}
-              data={versionData}
-              xField="key"
-              yField="version"
+              data={trendData}
+              xField="label"
+              yField="value"
               color={CHART_PALETTE[0]}
               label={{ position: 'top' }}
               axis={{ x: { labelAutoRotate: true } }}
@@ -145,10 +219,10 @@ export default function DashboardPage({ page }: { page: PageDefinition }) {
           </Card>
         </Col>
         <Col xs={24} xl={10}>
-          <Card title="指标载荷类型">
+          <Card title={t('dashboard.distribution')} role="img" aria-label={t('dashboard.distribution')}>
             <PieChart
               height={300}
-              data={payloadKindData}
+              data={distributionData}
               angleField="count"
               colorField="type"
               color={CHART_PALETTE}
@@ -160,11 +234,11 @@ export default function DashboardPage({ page }: { page: PageDefinition }) {
         </Col>
       </Row>
 
-      <Card title="经营看板投影明细" className="table-card" style={{ marginTop: 16 }}>
+      <Card title={t('dashboard.snapshots')} className="table-card" style={{ marginTop: 16 }}>
         <Table
-          rowKey="read_model_key"
+          rowKey={(record) => `${record.read_model_key}-${record.projected_at}`}
           loading={loading}
-          dataSource={items}
+          dataSource={filteredItems}
           pagination={{ pageSize: 10, showSizeChanger: true }}
           expandable={{
             expandedRowRender: (record) => (
@@ -174,11 +248,10 @@ export default function DashboardPage({ page }: { page: PageDefinition }) {
             ),
           }}
           columns={[
-            { title: '读模型键', dataIndex: 'read_model_key' },
-            { title: '公司编号', dataIndex: 'company_id', width: 100 },
-            { title: '事件版本', dataIndex: 'source_event_version', width: 110 },
-            { title: '来源更新时间', dataIndex: 'source_updated_at', width: 200, render: formatTime },
-            { title: '投影时间', dataIndex: 'projected_at', width: 200, render: formatTime },
+            { title: 'Read model', dataIndex: 'read_model_key' },
+            { title: t('dashboard.sourceVersion'), dataIndex: 'source_event_version', width: 120 },
+            { title: 'Source updated', dataIndex: 'source_updated_at', width: 200, render: formatTime },
+            { title: t('dashboard.projectedAt'), dataIndex: 'projected_at', width: 200, render: formatTime },
           ]}
         />
       </Card>
